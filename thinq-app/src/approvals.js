@@ -6,15 +6,20 @@ import { friendlyError } from "./errors.js";
 import { sendToChat } from "./whatsapp-sync.js";
 import { sendNotetaker } from "./meetings.js";
 import { trackReply } from "./tasks.js";
+import { startBroadcast } from "./broadcasts.js";
 
-const SENT_LOG = { email: "email_sent", event: "event_created", whatsapp: "whatsapp_sent", notetaker: "notetaker_approved" };
+const SENT_LOG = { email: "email_sent", event: "event_created", whatsapp: "whatsapp_sent", whatsapp_broadcast: "broadcast_approved", notetaker: "notetaker_approved" };
 
 export async function approveItem(user, approvalId, via = "app") {
   const a = await store.claimApproval(user.id, approvalId);
   if (!a) return { ok: false, status: 404, error: "This item is no longer waiting for approval." };
   try {
     let result, mode;
-    if (a.kind === "whatsapp") {
+    if (a.kind === "whatsapp_broadcast") {
+      const b = await startBroadcast(user, a);
+      result = { broadcastId: b.id, note: `Sending to ${b.total} people one by one, about one a minute.` };
+      mode = "whatsapp";
+    } else if (a.kind === "whatsapp") {
       result = await sendToChat(user.id, a.payload.jid, a.payload.text);
       mode = "whatsapp";
     } else if (a.kind === "notetaker") {

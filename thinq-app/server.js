@@ -6,6 +6,7 @@
 import * as bots from "./src/bots.js";
 import * as routines from "./src/routines.js";
 import * as tasks from "./src/tasks.js";
+import * as broadcasts from "./src/broadcasts.js";
 import { searchEverything } from "./src/search.js";
 import { attention, markRead } from "./src/attention.js";
 import { mountTelegram, startTelegram, telegramConfigured, botUsername } from "./src/telegram.js";
@@ -113,6 +114,8 @@ api.get("/state", async (req, res) => {
     documentTypes: acceptedTypes(),
     conversations: await store.listConversations(req.user.id),
     approvals: await store.listApprovals(req.user.id),
+    broadcasts: await broadcasts.listBroadcasts(req.user.id).catch(() => []),
+    broadcastLimit: broadcasts.DAILY_LIMIT,
     notes: await store.listNotes(req.user.id),
   });
 });
@@ -354,6 +357,13 @@ api.get("/search", async (req, res) => {
   res.json({ results: await searchEverything(req.user.id, q, { limit: 30 }) });
 });
 
+// ---------- WhatsApp group broadcasts (progress and Stop; starting one is an approval) ----------
+api.get("/broadcasts", async (req, res) => res.json({ broadcasts: await broadcasts.listBroadcasts(req.user.id) }));
+api.post("/broadcasts/:id/stop", async (req, res) => {
+  try { res.json(await broadcasts.stopBroadcast(req.user.id, req.params.id)); }
+  catch (err) { err.userFacing ? res.status(400).json({ error: err.message }) : (console.error(err), res.status(500).json({ error: friendlyError(err) })); }
+});
+
 // ---------- tasks and follow-ups ----------
 const taskErr = (res, err) => (err instanceof tasks.TaskError ? res.status(400).json({ error: err.message }) : (console.error(err), res.status(500).json({ error: friendlyError(err) })));
 api.get("/tasks", async (req, res) => {
@@ -462,7 +472,7 @@ api.patch("/approvals/:id", async (req, res) => {
   const a = await store.getApproval(req.user.id, req.params.id);
   if (!a || a.status !== "pending") return res.status(404).json({ error: "Nothing to edit" });
   const b = req.body || {};
-  if (a.kind === "whatsapp") {
+  if (a.kind === "whatsapp" || a.kind === "whatsapp_broadcast") {
     const text = typeof b.text === "string" ? b.text.trim().slice(0, 4000) : "";
     if (!text) return res.status(400).json({ error: "The message can't be empty." });
     return res.json(await store.updateApproval(req.user.id, a.id, { payload: { ...a.payload, text } }));
@@ -522,7 +532,8 @@ meetings.startMeetingWorkers();
 recordings.startRecordingWorker();
 notifier.startNotifyWorker();
 routines.startRoutineWorker(); // scheduled tasks: morning summaries, daily messages...
-tasks.startTaskWorker(); // due-date reminders, and closing "waiting on" tasks when the reply arrives
+tasks.startTaskWorker();
+broadcasts.startBroadcastWorker(); // WhatsApp group broadcasts, one message at a time // due-date reminders, and closing "waiting on" tasks when the reply arrives
 await startTelegram(); // learns the bot's name, registers the webhook, starts group-bot reminders
 
 // Keep-awake: Render's free plan puts the server to sleep after ~15 minutes without visitors, and a sleeping

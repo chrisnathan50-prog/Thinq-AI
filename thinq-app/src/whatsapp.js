@@ -77,6 +77,8 @@ async function sendApproval(to, a, timeZone) {
   const when = (iso) => new Date(iso).toLocaleString("en-US", { timeZone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const body = a.kind === "email"
     ? `✉️ *Draft email* (not sent yet)\nTo: ${p.to.join(", ")}${p.cc?.length ? `\nCc: ${p.cc.join(", ")}` : ""}\nSubject: ${p.subject}\n\n${p.body}`
+    : a.kind === "whatsapp_broadcast"
+    ? `📣 *WhatsApp broadcast* (not sent yet)\nTo: ${p.recipients?.length || 0} members of ${p.group}, one by one\n\n${p.text}`
     : a.kind === "whatsapp"
     ? `💬 *Draft WhatsApp message* (not sent yet)\nTo: ${p.chat}${p.group ? " (group)" : ""}\n\n${p.text}`
     : `📅 *Invite* (not sent yet)\n${p.title}\n${when(p.start)} – ${new Date(p.end).toLocaleTimeString("en-US", { timeZone, hour: "numeric", minute: "2-digit" })}${p.attendees?.length ? `\nGuests: ${p.attendees.join(", ")}` : ""}`;

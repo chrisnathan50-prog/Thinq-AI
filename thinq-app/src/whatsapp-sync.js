@@ -516,8 +516,51 @@ export async function readChat(userId, { chat, sinceDays, limit = 80 }) {
   return { chat: chatOut(c), messages: rows };
 }
 
+// ---------- group members (for broadcasts) ----------
+export const whatsappConnected = (userId) => live.get(userId)?.status === "connected" && Boolean(live.get(userId)?.sock);
+export const _live = live; // tests only
+
+// The people in a group chat, as WhatsApp reports them right now (not you). Newer groups can hide members' phone
+// numbers behind "LID" ids; those can still be messaged, they just show no number.
+export async function groupMembers(userId, chat) {
+  const entry = live.get(userId);
+  if (!entry?.sock || entry.status !== "connected") return { error: "Your WhatsApp isn't connected to Thinq right now, so the group's members can't be read. Tell the user to check the WhatsApp chats card." };
+  const r = await resolveChat(userId, chat);
+  if (r.error) return r;
+  if (!r.group) return { error: `"${r.chat}" isn't a group chat.` };
+  let meta;
+  try { meta = await entry.sock.groupMetadata(r.jid); } catch (err) { return { error: `WhatsApp didn't share that group's members: ${err.message}` }; }
+  const me = new Set([entry.sock.user?.id, entry.sock.user?.lid].filter(Boolean).map((j) => jidNormalizedUser(j)));
+  const members = [];
+  for (const p of meta?.participants || []) {
+    const pn = p.phoneNumber ? jidNormalizedUser(p.phoneNumber) : !isLidUser(p.id) ? jidNormalizedUser(p.id) : null;
+    const jid = pn || jidNormalizedUser(p.id);
+    if (me.has(jid) || (p.id && me.has(jidNormalizedUser(p.id))) || members.some((m) => m.jid === jid)) continue;
+    const name = entry.names.get(jid) || (p.id && entry.names.get(jidNormalizedUser(p.id))) || p.notify || p.name || null;
+    members.push({ jid, name, phone: pn ? `+${pn.split("@")[0]}` : null, admin: Boolean(p.admin) });
+  }
+  // Which of them the person already has a one-to-one chat with (strangers are more likely to report a message).
+  const known = new Set((await query(`select jid from wa_chats where user_id = $1 and not is_group`, [userId])).map((x) => x.jid));
+  for (const m of members) m.chatted = known.has(m.jid);
+  return { group: r.chat, groupJid: r.jid, members };
+}
+
 // ---------- sending (only after the person taps Send on a draft, or a routine they turned on) ----------
 class SyncError extends Error { userFacing = true; }
+
+// One member of an approved broadcast (they may have no one-to-one chat with the person yet).
+export async function sendToMember(userId, jid, text) {
+  const entry = live.get(userId);
+  if (!entry?.sock || entry.status !== "connected") throw new SyncError("WhatsApp isn't connected.");
+  if (isJidGroup(jid) || skipJid(jid)) throw new SyncError("Not a person's chat.");
+  const sent = await entry.sock.sendMessage(jid, { text: String(text).slice(0, 4000) });
+  if (sent?.key?.id) {
+    sentCache.set(sent.key.id, sent.message);
+    if (sentCache.size > 200) sentCache.delete(sentCache.keys().next().value);
+    await saveMessages(userId, [sent], entry.names).catch(() => {});
+  }
+  return { id: sent?.key?.id || null };
+}
 
 export async function sendToChat(userId, jid, text) {
   const entry = live.get(userId);

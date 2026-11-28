@@ -37,7 +37,7 @@ self.addEventListener("push", (event) => {
 });
 
 // Send or Discard tapped on a draft's notification: do it right here, without opening Thinq.
-const DONE = { email: "Sent", whatsapp: "Sent on WhatsApp", event: "Added to your calendar", notetaker: "The notetaker is on its way" };
+const DONE = { whatsapp_broadcast: "Broadcast started", email: "Sent", whatsapp: "Sent on WhatsApp", event: "Added to your calendar", notetaker: "The notetaker is on its way" };
 async function actOnApproval(approvalId, action, title) {
   const show = (t, body, extra = {}) => self.registration.showNotification(t, { body, icon: "/app/icon-192.png", badge: "/app/badge-96.png", tag: `approval-${approvalId}`, data: { url: "/app#approvals" }, ...extra });
   try {

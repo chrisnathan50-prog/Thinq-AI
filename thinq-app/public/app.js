@@ -1278,7 +1278,7 @@ function handleEvent(ev, node) {
   if (ev.type === "status") {
     body.innerHTML = `<div class="status"><span class="spin"></span><span>${esc(ev.text)}…</span></div>`;
   } else if (ev.type === "reply") {
-    const chipFor = { email: ["i-mail", "Draft ready to review"], event: ["i-cal", "Invite ready to review"], whatsapp: ["i-wa", "WhatsApp message ready to review"], notetaker: ["i-video", "Notetaker ready to send"] };
+    const chipFor = { whatsapp_broadcast: ["i-wa", "Broadcast ready to review"], email: ["i-mail", "Draft ready to review"], event: ["i-cal", "Invite ready to review"], whatsapp: ["i-wa", "WhatsApp message ready to review"], notetaker: ["i-video", "Notetaker ready to send"] };
     const chips = (ev.approvals || []).filter(Boolean).map((a) => { const [ic, label] = chipFor[a.kind] || chipFor.event; return `<button class="chip" data-approval="${a.id}">${icon(ic, 12)}${esc(label)}</button>`; }).join("");
     body.innerHTML = md(ev.text) + gallery(ev.images) + (chips ? `<div class="queued">${chips}</div>` : "") + (canRead() ? toolsRow() : "");
     if (ev.approvals?.length) { showTab("approvals"); openPanel(false); }
@@ -1292,7 +1292,18 @@ function handleEvent(ev, node) {
 // ---------------- approvals ----------------
 const editing = new Set();
 
+// While a broadcast is sending, keep its progress on the card up to date.
+let bcPoll = null;
+function watchBroadcasts() {
+  clearTimeout(bcPoll);
+  if (!(state.broadcasts || []).some((b) => ["sending", "waiting"].includes(b.status))) return;
+  bcPoll = setTimeout(async () => {
+    if (document.visibilityState === "visible") { try { state.broadcasts = (await api("/api/broadcasts")).broadcasts; renderApprovals(); } catch {} }
+    else watchBroadcasts();
+  }, 15_000);
+}
 function renderApprovals() {
+  watchBroadcasts();
   const all = state.approvals;
   const pending = all.filter((a) => a.status === "pending" || a.status === "sending");
   const past = all.filter((a) => a.status === "done" || a.status === "declined").slice(0, 8);
@@ -1309,14 +1320,24 @@ function fmtWhen(iso, tz = timeZone) {
 }
 
 function card(a) {
-  const p = a.payload, isEmail = a.kind === "email", isWa = a.kind === "whatsapp", isNote = a.kind === "notetaker", open = a.status === "pending" || a.status === "sending";
+  const p = a.payload, isEmail = a.kind === "email", isBc = a.kind === "whatsapp_broadcast", isWa = a.kind === "whatsapp" || isBc, isNote = a.kind === "notetaker", open = a.status === "pending" || a.status === "sending";
   const editable = isEmail || isWa;
   const kindIcon = isEmail ? "i-mail" : isWa ? "i-wa" : isNote ? "i-video" : "i-cal";
-  const kindName = isEmail ? (p.replyToId ? "Reply" : "New email") : isWa ? "WhatsApp message" : isNote ? "Meeting notetaker" : "Calendar invite";
+  const kindName = isEmail ? (p.replyToId ? "Reply" : "New email") : isBc ? "WhatsApp broadcast" : isWa ? "WhatsApp message" : isNote ? "Meeting notetaker" : "Calendar invite";
   const head = `<div class="kind">${icon(kindIcon)}${kindName}${!open ? ` · ${a.status === "done" ? (editable || isNote ? "Sent" : "Added") : "Declined"}` : ""}</div>`;
   let main;
   if (isNote) {
     main = `<dl><dt>Meeting</dt><dd>${esc(p.title)}</dd><dt>Joins</dt><dd>${p.joinAt ? esc(fmtWhen(p.joinAt)) : "Right away"}</dd><dt>Link</dt><dd>${esc(p.meetingUrl.replace(/^https:\/\//, "").slice(0, 48))}</dd></dl>`;
+  } else if (isBc) {
+    const people = p.recipients || [], names = people.map((r) => r.name?.split(/\s+/)[0] || r.phone || "someone");
+    const strangers = people.filter((r) => !r.chatted).length;
+    const bc = (state.broadcasts || []).find((b) => b.approvalId === a.id);
+    main = `<dl><dt>Group</dt><dd>${esc(p.group)}</dd><dt>To</dt><dd>${people.length} ${people.length === 1 ? "person" : "people"}, one by one</dd></dl>
+      ${editing.has(a.id) ? `<textarea data-field="text">${esc(p.text)}</textarea>` : `<div class="text">${esc(p.text)}</div>`}
+      <p class="bc-people">${esc(names.slice(0, 6).join(", "))}${people.length > 6 ? ` and ${people.length - 6} more` : ""}${strangers ? `. ${strangers} of them you've never chatted with one-to-one` : ""}.</p>
+      ${open ? `<p class="bc-note">{name} becomes each person's first name. Thinq sends about one a minute, up to ${state.broadcastLimit || 60} a day, and you can stop it any time. WhatsApp can restrict numbers that message many people, especially people who don't have your number.</p>` : ""}
+      ${bc ? `<p class="bc-progress" data-bc-status="${esc(bc.status)}"><b>${bc.status === "done" ? "Finished" : bc.status === "stopped" ? "Stopped" : "Sending"}:</b> ${bc.sent} of ${bc.total} sent${bc.skipped ? `, ${bc.skipped} skipped` : ""}${bc.failed ? `, ${bc.failed} failed` : ""}${bc.note && !["done", "stopped"].includes(bc.status) ? `. ${esc(bc.note)}` : ""}</p>
+        ${["sending", "waiting"].includes(bc.status) ? `<div class="actions"><button class="btn ghost sm danger-text" data-act="stopbc" data-bc="${esc(bc.id)}">Stop sending</button></div>` : ""}` : ""}`;
   } else if (isWa) {
     main = `<dl><dt>To</dt><dd>${esc(p.chat)}${p.group ? " (group)" : ""}</dd></dl>${editing.has(a.id) ? `<textarea data-field="text">${esc(p.text)}</textarea>` : `<div class="text">${esc(p.text)}</div>`}`;
   } else if (isEmail && editing.has(a.id)) {
@@ -1330,7 +1351,7 @@ function card(a) {
   }
   let actions = "";
   if (open && editing.has(a.id)) actions = `<button class="btn sm" data-act="save">Save changes</button><button class="btn ghost sm" data-act="cancel">Cancel</button>`;
-  else if (open) actions = `<button class="btn sm" data-act="approve" ${a.status === "sending" ? "disabled" : ""}>${a.status === "sending" ? "Sending…" : editable ? "Send" : isNote ? "Send notetaker" : "Add to calendar"}</button>${editable ? `<button class="btn ghost sm" data-act="edit">Edit</button>` : ""}<button class="btn ghost sm" data-act="decline">Decline</button>`;
+  else if (open) actions = `<button class="btn sm" data-act="approve" ${a.status === "sending" ? "disabled" : ""}>${a.status === "sending" ? "Sending…" : isBc ? `Send to ${p.recipients?.length || 0}` : editable ? "Send" : isNote ? "Send notetaker" : "Add to calendar"}</button>${editable ? `<button class="btn ghost sm" data-act="edit">Edit</button>` : ""}<button class="btn ghost sm" data-act="decline">Decline</button>`;
   const result = a.status === "done" && a.result?.note ? `<p class="result">${esc(a.result.note)}</p>` : a.status === "done" && a.result?.link ? `<p class="result"><a class="link" href="${esc(a.result.link)}" target="_blank" rel="noopener">Open in Google Calendar</a></p>` : "";
   return `<article class="apv ${open ? "" : "done"}" data-id="${a.id}">${head}${main}${a.error && open ? `<p class="err">Last attempt failed: ${esc(a.error)}</p>` : ""}${result}${actions ? `<div class="actions">${actions}</div>` : ""}</article>`;
 }
@@ -1351,6 +1372,7 @@ $("#tab-approvals").addEventListener("click", async (e) => {
     }
     if (act === "approve") { btn.disabled = true; btn.textContent = "Sending…"; await api(`/api/approvals/${id}/approve`, { method: "POST" }); loadAgenda(); }
     if (act === "decline") await api(`/api/approvals/${id}/decline`, { method: "POST" });
+    if (act === "stopbc") { if (!confirm("Stop this broadcast? People who haven't got it yet won't be sent it.")) return; await api(`/api/broadcasts/${btn.dataset.bc}/stop`, { method: "POST" }); }
   } catch (err) { alert(err.message); }
   await refresh();
 });
